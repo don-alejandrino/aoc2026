@@ -154,7 +154,10 @@ def get_node_coordinates(
             x, y = transformation @ target_local_coords + shift
             return f"{x},{y}"
 
-    raise ValueError("No transformation maps the known lights onto their coordinates!")
+    err_msg = (
+        "No transformation exists that maps the known nodes onto their coordinates!"
+    )
+    raise ValueError(err_msg)
 
 
 if __name__ == "__main__":
