@@ -225,7 +225,9 @@ if __name__ == "__main__":
     # PART 2
     start = time.perf_counter()
     res = get_node_coordinates(
-        target_node_id="X", known_nodes=known_nodes_dict, relations=relations_list
+        target_node_id="X",
+        known_nodes=known_nodes_dict,
+        relations=relations_list,
     )
     end = time.perf_counter()
     print(f"Part 2 Result: {res}. Took {(end - start) * 1000:.2f} ms.")
