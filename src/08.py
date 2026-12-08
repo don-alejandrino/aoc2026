@@ -69,7 +69,7 @@ def get_password(seed: str, pw_start: int, pw_length: int) -> str:
             #    the increment window, which is at position `2 * n - 2` for step `n`.
             current_index = 2 * n - 2 - current_index
 
-            # 4) Repeat mapping the position onto earlier generations cells until we
+            # 4) Repeat mapping the position onto earlier generation cells until we
             #    reach a position in the original seed.
 
         password_chars.append(seed[current_index])
