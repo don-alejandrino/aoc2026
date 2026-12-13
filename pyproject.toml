@@ -3,5 +3,6 @@ name = "aoc2026"
 version = "0.0.0-dev"
 requires-python = ">=3.13"
 dependencies = [
-    "numpy~=2.5.5"
+    "numpy~=2.5.5",
+    "bidict~=0.24.1",
 ]
