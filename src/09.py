@@ -1,3 +1,30 @@
+"""
+Day 9: Restore a grid of trace elements (| - F 7 L J) with unknown cells (".") and
+blocked cells ("#").
+
+Part 1: Fill every "." cell whose element is uniquely determined by its neighbors,
+repeating until nothing changes (restore_traces).
+
+Part 2: Complete the grid so that all non-"#" cells form one single closed loop. The
+method is a backtracking search with constraint propagation:
+
+1. Collect the trace segments already present after part 1 (build_known_segments).
+   Each segment is stored by its two ends in a bidict, plus its length in number of
+   steps.
+2. Take the first "." cell in row-major order. Its top and left neighbors are always
+   known, and exactly one of them leads into it. So only the three elements that
+   continue this trace are candidates, and those that clash with a known neighbor are
+   discarded right away (is_possible).
+3. After placing a candidate, fill all cells that are now uniquely determined
+   (restore_traces). Every filled cell extends or merges segments
+   (update_known_segments). If a cell joins both ends of the same segment, a loop is
+   closed: if it covers all non-"#" cells, it is the solution, otherwise it is a dead
+   end. A cell with more than two connected or blocked sides is a dead end, too.
+4. If "." cells remain, recurse on the next one. On a dead end, try the next
+   candidate. If no candidate is left, backtrack to the previous guess.
+
+"""
+
 from bidict import bidict
 from copy import deepcopy
 from collections.abc import Callable
@@ -27,18 +54,18 @@ PRINT_TIMES = {
     "#": 0,
 }
 
-# Directions: 0=left, 1=right, 2=up, 3=down, -1: blocked.
+# Directions: 0=left, 1=up, 2=right, 3=down, -1: blocked.
 ROTATIONS = {
-    0: {"-": 0, "|": -1, "F": 3, "7": -1, "L": 2, "J": -1, ".": 0, "#": -1},
-    1: {"-": 1, "|": -1, "F": -1, "7": 3, "L": -1, "J": 2, ".": 1, "#": -1},
-    2: {"-": -1, "|": 2, "F": 1, "7": 0, "L": -1, "J": -1, ".": 2, "#": -1},
-    3: {"-": -1, "|": 3, "F": -1, "7": -1, "L": 1, "J": 0, ".": 3, "#": -1},
+    0: {"-": 0, "|": -1, "F": 3, "7": -1, "L": 1, "J": -1, ".": 0, "#": -1},
+    1: {"-": -1, "|": 1, "F": 2, "7": 0, "L": -1, "J": -1, ".": 1, "#": -1},
+    2: {"-": 2, "|": -1, "F": -1, "7": 3, "L": -1, "J": 1, ".": 2, "#": -1},
+    3: {"-": -1, "|": 3, "F": -1, "7": -1, "L": 2, "J": 0, ".": 3, "#": -1},
 }
 
 TRANSLATIONS: dict[int, Callable[[int, int], tuple[int, int]]] = {
     0: lambda i, j: (i, j - 1),
-    1: lambda i, j: (i, j + 1),
-    2: lambda i, j: (i - 1, j),
+    1: lambda i, j: (i - 1, j),
+    2: lambda i, j: (i, j + 1),
     3: lambda i, j: (i + 1, j),
 }
 
@@ -46,48 +73,46 @@ TRANSLATIONS: dict[int, Callable[[int, int], tuple[int, int]]] = {
 # possible elements that can be in the cell.
 TRACE_CANDIDATES = {
     0: ["F", "-", "L"],
-    1: ["7", "-", "J"],
-    2: ["F", "|", "7"],
+    1: ["F", "|", "7"],
+    2: ["7", "-", "J"],
     3: ["L", "|", "J"],
 }
-
-OPPOSITE_DIRECTIONS = {0: 1, 1: 0, 2: 3, 3: 2}
 
 POSSIBLE_NEIGHBORS = {
     "-": {
         0: {"-", "F", "L"},
-        1: {"-", "7", "J"},
-        2: {"#", "-", "L", "J"},
+        1: {"#", "-", "L", "J"},
+        2: {"-", "7", "J"},
         3: {"#", "-", "F", "7"},
     },
     "|": {
         0: {"#", "|", "7", "J"},
-        1: {"#", "|", "F", "L"},
-        2: {"|", "F", "7"},
+        1: {"|", "F", "7"},
+        2: {"#", "|", "F", "L"},
         3: {"|", "L", "J"},
     },
     "F": {
         0: {"#", "|", "7", "J"},
-        1: {"-", "7", "J"},
-        2: {"#", "-", "L", "J"},
+        1: {"#", "-", "L", "J"},
+        2: {"-", "7", "J"},
         3: {"|", "L", "J"},
     },
     "7": {
         0: {"-", "F", "L"},
-        1: {"#", "|", "F", "L"},
-        2: {"#", "-", "L", "J"},
+        1: {"#", "-", "L", "J"},
+        2: {"#", "|", "F", "L"},
         3: {"|", "L", "J"},
     },
     "L": {
         0: {"#", "|", "7", "J"},
-        1: {"-", "7", "J"},
-        2: {"|", "F", "7"},
+        1: {"|", "F", "7"},
+        2: {"-", "7", "J"},
         3: {"#", "-", "F", "7"},
     },
     "J": {
         0: {"-", "F", "L"},
-        1: {"#", "|", "F", "L"},
-        2: {"|", "F", "7"},
+        1: {"|", "F", "7"},
+        2: {"#", "|", "F", "L"},
         3: {"#", "-", "F", "7"},
     },
 }
@@ -120,6 +145,14 @@ class LoopFound(Exception):
 
 
 def parse_input(text: str) -> list[list[str]]:
+    """
+    Parse the puzzle input into a grid of single-character cells.
+
+    :param text: Raw puzzle input, one grid row per line.
+
+    :return: The grid as a list of rows, each row being a list of cell characters.
+
+    """
     lines = text.strip().split("\n")
 
     return [list(line.strip()) for line in lines]
@@ -134,6 +167,30 @@ def restore_traces(
     bidict[tuple[int, int], tuple[int, int]],
     dict[tuple[int, int], int],
 ]:
+    """
+    Fill in all "." cells whose trace element is uniquely determined by their
+    neighbors. The grid is swept repeatedly until a full sweep makes no more changes.
+    A cell is determined if two of its sides are known to be connected, or two are
+    known to be blocked. Every filled cell is registered in the known segments, so
+    that closed loops are detected immediately.
+
+    The input grid and segment tables are not modified; copies are returned instead.
+
+    :param grid: The (partially restored) grid.
+    :param known_segments: Bidirectional mapping from one end of each known trace
+        segment to its other end.
+    :param known_segment_lengths: Length (in number of steps) of each known segment,
+        keyed by the segment end that is stored as key in known_segments.
+
+    :return: tuple of (restored_grid, known_segments, known_segment_lengths) after all
+        uniquely determined cells have been filled.
+
+    :raise ConstraintViolationError: If a "." cell has more than two connected or
+        blocked neighbors, i.e. the grid has no valid completion.
+    :raise LoopFound: If filling a cell closes a loop. The exception carries the loop
+        length and the grid at that moment.
+
+    """
     known_segments = known_segments.copy()
     known_segment_lengths = known_segment_lengths.copy()
     restored_grid = deepcopy(grid)
@@ -150,8 +207,8 @@ def restore_traces(
                         i, j, i_max, j_max, restored_grid
                     )
 
-                    if (neighbors[0] == -1 and neighbors[2] == -1) or (
-                        neighbors[1] == 1 and neighbors[3] == 1
+                    if (neighbors[0] == -1 and neighbors[1] == -1) or (
+                        neighbors[2] == 1 and neighbors[3] == 1
                     ):
                         # Blocked to the left and top or
                         # connected to the right and bottom.
@@ -161,13 +218,13 @@ def restore_traces(
                             known_segment_lengths,
                             (i, j),
                             restored_grid,
-                            1,
+                            2,
                             3,
                         )
                         grid_changed = True
                         continue
                     if (neighbors[0] == -1 and neighbors[3] == -1) or (
-                        neighbors[1] == 1 and neighbors[2] == 1
+                        neighbors[2] == 1 and neighbors[1] == 1
                     ):
                         # Blocked to the left and bottom or
                         # connected to the right and top.
@@ -177,12 +234,12 @@ def restore_traces(
                             known_segment_lengths,
                             (i, j),
                             restored_grid,
-                            1,
                             2,
+                            1,
                         )
                         grid_changed = True
                         continue
-                    if (neighbors[1] == -1 and neighbors[2] == -1) or (
+                    if (neighbors[2] == -1 and neighbors[1] == -1) or (
                         neighbors[0] == 1 and neighbors[3] == 1
                     ):
                         # Blocked to the right and top or
@@ -198,8 +255,8 @@ def restore_traces(
                         )
                         grid_changed = True
                         continue
-                    if (neighbors[1] == -1 and neighbors[3] == -1) or (
-                        neighbors[0] == 1 and neighbors[2] == 1
+                    if (neighbors[2] == -1 and neighbors[3] == -1) or (
+                        neighbors[0] == 1 and neighbors[1] == 1
                     ):
                         # Blocked to the right and bottom or
                         # connected to the left and top.
@@ -210,14 +267,14 @@ def restore_traces(
                             (i, j),
                             restored_grid,
                             0,
-                            2,
+                            1,
                         )
                         grid_changed = True
                         continue
                     if (
                         neighbors[0] == -1
-                        and neighbors[1] == -1
-                        or neighbors[2] == 1
+                        and neighbors[2] == -1
+                        or neighbors[1] == 1
                         and neighbors[3] == 1
                     ):
                         # Blocked to the left and right,
@@ -228,15 +285,15 @@ def restore_traces(
                             known_segment_lengths,
                             (i, j),
                             restored_grid,
-                            2,
+                            1,
                             3,
                         )
                         grid_changed = True
                         continue
                     if (
                         neighbors[0] == 1
-                        and neighbors[1] == 1
-                        or neighbors[2] == -1
+                        and neighbors[2] == 1
+                        or neighbors[1] == -1
                         and neighbors[3] == -1
                     ):
                         # Connected to the left and right,
@@ -248,7 +305,7 @@ def restore_traces(
                             (i, j),
                             restored_grid,
                             0,
-                            1,
+                            2,
                         )
                         grid_changed = True
                         continue
@@ -264,8 +321,20 @@ def check_neighboring_connections(
     restored_grid: list[list[str]],
 ) -> list[int]:
     """
-    Check if the neighbors of the current cell are connected to it. Order of neighbors:
-    left, right, top, bottom. -1 means blocked, 1 means connected, 0 means unknown.
+    Check whether the neighbors of a cell are connected to it. Grid boundaries count as
+    blocked.
+
+    :param i: Row index of the cell.
+    :param j: Column index of the cell.
+    :param i_max: Largest valid row index.
+    :param j_max: Largest valid column index.
+    :param restored_grid: The grid to check.
+
+    :return: List of four states in the order left, top, right, bottom. -1 means
+        blocked, 1 means connected, 0 means unknown (neighbor is ".").
+
+    :raise ConstraintViolationError: If more than two neighbors are connected or
+        blocked.
 
     """
     neighbors = [0, 0, 0, 0]
@@ -278,20 +347,20 @@ def check_neighboring_connections(
     elif restored_grid[i][j - 1] in ("F", "L", "-"):
         neighbors[0] = 1
 
-    # Check right neighbor
-    if j == j_max:
-        neighbors[1] = -1
-    elif restored_grid[i][j + 1] in ("#", "F", "L", "|"):
-        neighbors[1] = -1
-    elif restored_grid[i][j + 1] in ("7", "J", "-"):
-        neighbors[1] = 1
-
     # Check top neighbor
     if i == 0:
-        neighbors[2] = -1
+        neighbors[1] = -1
     elif restored_grid[i - 1][j] in ("#", "L", "J", "-"):
-        neighbors[2] = -1
+        neighbors[1] = -1
     elif restored_grid[i - 1][j] in ("F", "7", "|"):
+        neighbors[1] = 1
+
+    # Check right neighbor
+    if j == j_max:
+        neighbors[2] = -1
+    elif restored_grid[i][j + 1] in ("#", "F", "L", "|"):
+        neighbors[2] = -1
+    elif restored_grid[i][j + 1] in ("7", "J", "-"):
         neighbors[2] = 1
 
     # Check bottom neighbor
@@ -309,6 +378,15 @@ def check_neighboring_connections(
 
 
 def get_printing_time_part1(grid: list[list[str]]) -> tuple[int, list[list[str]]]:
+    """
+    Restore all uniquely determined traces and compute the printing time of the
+    resulting grid. Cells that are still "." contribute nothing.
+
+    :param grid: The grid as parsed from the puzzle input.
+
+    :return: tuple of (printing_time, restored_grid).
+
+    """
     restored_grid, _, _ = restore_traces(grid, bidict(), {})
 
     result = 0
@@ -322,6 +400,19 @@ def get_printing_time_part1(grid: list[list[str]]) -> tuple[int, list[list[str]]
 def build_known_segments(
     grid: list[list[str]],
 ) -> tuple[bidict[tuple[int, int], tuple[int, int]], dict[tuple[int, int], int]]:
+    """
+    Find all trace segments that are already present in a partially restored grid.
+    A segment is a maximal chain of connected trace cells. Both of its ends are next
+    to a "." cell.
+
+    :param grid: The partially restored grid.
+
+    :return: tuple of (known_segments, known_segment_lengths). known_segments maps one
+        end of each segment to its other end (bidirectionally), and
+        known_segment_lengths holds the length (in number of steps) of each segment,
+        keyed by the end that is stored as key in known_segments.
+
+    """
     known_segments: bidict[tuple[int, int], tuple[int, int]] = bidict()
     known_segment_lengths: dict[tuple[int, int], int] = {}
     i_max = len(grid) - 1
@@ -365,13 +456,24 @@ def update_known_segments(
     direction_2: int | None = None,
 ) -> None:
     """
-    Update the known_segments dictionary with a newly restored trace segment.
-    direction_1 and direction_2 are the directions in which the current cell is
-    connected. If direction_2 is None, this means that the cell value is not yet fully
-    determined, but we can already tell that it is connected in direction_1.
+    Register a newly restored cell in the known segments (in-place). Depending on its
+    neighbors, the cell merges two segments, extends one segment, or starts a new
+    single-cell segment, which is stored as (i, j) -> (i, j).
 
-    Upon detecting that the newly restored trace closes a loop, raise a LoopFound
-    exception.
+    :param known_segments: Bidirectional mapping from one end of each known segment to
+        its other end. Modified in-place.
+    :param known_segment_lengths: Length (in number of steps) of each segment, keyed by
+        the end that is stored as key in known_segments. Modified in-place.
+    :param coords: (i, j) coordinates of the newly restored cell.
+    :param grid: The current grid. Only used to attach it to a LoopFound exception.
+    :param direction_1: First side on which the cell is connected. 0=left, 1=up,
+        2=right, 3=down.
+    :param direction_2: Second side on which the cell is connected, or None if the cell
+        element is not determined yet and only direction_1 is known.
+
+    :raise LoopFound: If the cell connects both ends of the same segment, i.e. closes
+        a loop. The exception carries the loop length and the grid.
+    :raise KeyError: If the segment tables are inconsistent.
 
     """
     i, j = coords
@@ -464,8 +566,17 @@ def update_known_segments(
 
 def is_possible(i: int, j: int, value: str, grid: list[list[str]]) -> bool:
     """
-    Check if setting ``grid[i][j] = value`` is possible, i.e. if it doesn't violate any
-    neighbor constraints.
+    Check whether setting ``grid[i][j] = value`` is consistent with all already known
+    neighbors. Grid boundaries count as blocked ("#") neighbors, and "." neighbors are
+    always accepted.
+
+    :param i: Row index of the cell.
+    :param j: Column index of the cell.
+    :param value: Trace element to place in the cell.
+    :param grid: The current grid.
+
+    :return: True if no neighbor constraint is violated, False otherwise.
+
     """
     i_size = len(grid)
     j_size = len(grid[0])
@@ -486,6 +597,29 @@ def restore_traces_single_circuit(
     known_segments: bidict[tuple[int, int], tuple[int, int]],
     known_segment_lengths: dict[tuple[int, int], int],
 ) -> list[list[str]]:
+    """
+    Recursive backtracking search for a single closed loop that covers all non-"#"
+    cells. The first "." cell (in row-major order) is guessed with every element that
+    continues the trace entering it. After each guess, restore_traces fills all cells
+    that become uniquely determined. Then the search recurses on the next "." cell.
+
+    Note that grid, known_segments and known_segment_lengths are modified in-place for
+    the guessed start cell.
+
+    :param grid: The partially restored grid. It must contain at least one "." cell.
+    :param num_traces: Number of non-"#" cells, i.e. the length of the full loop.
+    :param known_segments: Bidirectional mapping from one end of each known segment to
+        its other end.
+    :param known_segment_lengths: Length (in number of steps) of each segment, keyed by
+        the end that is stored as key in known_segments.
+
+    :return: The fully restored grid.
+
+    :raise ConstraintViolationError: If no guess leads to a valid solution, so the
+        caller has to backtrack.
+    :raise ValueError: If inconsistencies are found within the algorithm itself.
+
+    """
     # Find the first empty cell (".") in the grid to start the restoration process.
     try:
         for i, row in enumerate(grid):
@@ -538,7 +672,7 @@ def restore_traces_single_circuit(
     # If we exhaust all options, we raise a ConstraintViolationError to signal that the
     # current branch of the search tree does not lead to a solution, so that the caller
     # can backtrack.
-    enter_direction = OPPOSITE_DIRECTIONS[connected_neighbor]
+    enter_direction = (connected_neighbor + 2) % 4  # opposite direction
     for value in TRACE_CANDIDATES[enter_direction]:
         if not is_possible(i_start, j_start, value, grid):
             continue
@@ -582,15 +716,21 @@ def step(
     grid: list[list[str]],
 ) -> tuple[int, int, int]:
     """
-    Return the next coordinates in the given direction, plus the new direction in which
-    the next cell needs to be left. Directions: 0=left, 1=right, 2=up, 3=down.
+    Make a step from (i, j) into the given direction and determine in which direction
+    the next cell must be left.
 
-    When we encounter a decision point ("."), there is no a priori known direction in
-    which it has to be left next. The only known constraint is that it cannot be the
-    opposite of the current direction. That's why we return the current direction in
-    that case, so the search algorithm can decide which direction to take next.
+    When the next cell is a decision point ("."), the direction in which it must be left
+    is not known yet. In that case the current direction is returned unchanged.
 
-    Raise ConstraintViolationError if the next cell can't be entered.
+    :param i: Current row index.
+    :param j: Current column index.
+    :param direction: Direction of movement. 0=left, 1=up, 2=right, 3=down.
+    :param grid: The grid to move on.
+
+    :return: tuple of (next_i, next_j, next_direction).
+
+    :raise ConstraintViolationError: If the next cell is outside the grid or can't be
+        entered from the given direction.
 
     """
     next_i, next_j = TRANSLATIONS[direction](i, j)
@@ -615,10 +755,14 @@ def follow_trace(
 
     :param i: Start row index.
     :param j: Start column index.
-    :param direction: Start direction. 0=left, 1=right, 2=up, 3=down.
+    :param direction: Start direction. 0=left, 1=up, 2=right, 3=down.
     :param grid: The grid to follow the trace on.
+
     :return: tuple of (i, j, trace_length) where (i, j) are the end coordinates of the
-    trace just before the decision point, and trace_length is the length of the trace.
+        trace just before the decision point, and trace_length is the length of the
+        trace.
+
+    :raise ConstraintViolationError: If the trace runs into a dead end.
 
     """
     i_0 = i_old = i
@@ -636,6 +780,17 @@ def follow_trace(
 
 
 def get_printing_time_part2(partially_restored_grid: list[list[str]]) -> int:
+    """
+    Restore the complete grid as one closed loop through all non-"#" cells, and
+    compute its printing time.
+
+    :param partially_restored_grid: The grid after part 1. It is not modified.
+
+    :return: The printing time of the fully restored grid.
+
+    :raise NoSolutionError: If no single loop covering all non-"#" cells exists.
+
+    """
     partially_restored_grid = deepcopy(partially_restored_grid)
     num_traces = int(
         sum(len(row) for row in partially_restored_grid)
