@@ -1,3 +1,5 @@
+from typing import Self, cast
+from collections.abc import Iterable
 from functools import cache
 import heapq
 import time
@@ -31,18 +33,37 @@ EXAMPLE = """
 """
 
 
+class PreComputedHashTuple[T](tuple[T, ...]):
+    """
+    A tuple that is hashable and has a pre-computed hash value. This is useful for
+    caching, since the hash value of a tuple is computed recursively over its elements,
+    which can be expensive for large tuples. By pre-computing the hash value, we can
+    avoid this overhead.
+    """
+
+    _hash: int
+
+    def __new__(cls, iterable: Iterable[T]) -> Self:
+        obj = cast(Self, super().__new__(cls, iterable))
+        obj._hash = tuple.__hash__(obj)
+        return obj
+
+    def __hash__(self) -> int:
+        return self._hash
+
+
 def parse_input(
     text: str,
-) -> list[tuple[tuple[str, ...], ...]]:
+) -> list[PreComputedHashTuple[tuple[str, ...]]]:
     return [
-        tuple(tuple(line) for line in block.split("\n"))
+        PreComputedHashTuple(tuple(line) for line in block.split("\n"))
         for block in text.strip().split("\n\n")
     ]
 
 
 def split_single_robot_areas(
-    grid: tuple[tuple[str, ...], ...],
-) -> list[tuple[tuple[str, ...], ...]]:
+    grid: PreComputedHashTuple[tuple[str, ...]],
+) -> list[PreComputedHashTuple[tuple[str, ...]]]:
     """
     Inspecting the input, we can see that each robot is in its own area, separated by
     walls. We can therefore split the grid into separate areas, one for each robot.
@@ -50,7 +71,7 @@ def split_single_robot_areas(
     have to solve a MAPF problem, which is much more complex.
 
     """
-    sub_grids = []
+    sub_grids: list[PreComputedHashTuple[tuple[str, ...]]] = []
     left_wall_col_idx = 0
     for col in range(1, len(grid[0])):
         for row in range(len(grid)):
@@ -58,14 +79,16 @@ def split_single_robot_areas(
                 break
         else:
             # This column is a wall (all #), so we can split the grid here.
-            sub_grids.append(tuple(line[left_wall_col_idx : col + 1] for line in grid))
+            sub_grids.append(
+                PreComputedHashTuple(line[left_wall_col_idx : col + 1] for line in grid)
+            )
             left_wall_col_idx = col
 
     return sub_grids
 
 
 def heuristic(
-    grid: tuple[tuple[str, ...], ...],
+    grid: PreComputedHashTuple[tuple[str, ...]],
     current_coords: tuple[tuple[int, int], ...],
     target_coords: tuple[tuple[int, int], ...],
 ) -> int:
@@ -90,7 +113,7 @@ def heuristic(
 
 @cache
 def find_shortest_distance_astar(
-    grid: tuple[tuple[str, ...], ...],
+    grid: PreComputedHashTuple[tuple[str, ...]],
     start_coords: tuple[tuple[int, int], ...],
     target_coords: tuple[tuple[int, int], ...],
 ) -> int:
@@ -153,7 +176,7 @@ def find_shortest_distance_astar(
 
 
 def find_start_and_end_position(
-    grid: tuple[tuple[str, ...], ...],
+    grid: PreComputedHashTuple[tuple[str, ...]],
 ) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
     """
     Find the robot start and end positions in the grid. If we search on a multi-robot
@@ -184,7 +207,7 @@ def find_start_and_end_position(
 
 
 def get_product_of_shortest_path_lengths_individual_robot_control(
-    multi_robot_grids: list[tuple[tuple[str, ...], ...]],
+    multi_robot_grids: list[PreComputedHashTuple[tuple[str, ...]]],
 ) -> int:
     result = 1
     for multi_robot_grid in multi_robot_grids:
@@ -202,7 +225,7 @@ def get_product_of_shortest_path_lengths_individual_robot_control(
 
 
 def get_product_of_shortest_path_lengths_broadcast_robot_control(
-    multi_robot_grids: list[tuple[tuple[str, ...], ...]],
+    multi_robot_grids: list[PreComputedHashTuple[tuple[str, ...]]],
 ) -> int:
     result = 1
     for multi_robot_grid in multi_robot_grids:
