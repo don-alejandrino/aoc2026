@@ -130,9 +130,30 @@ EXIT_SIDE_TO_NEIGHBOR_DISPLACEMENTS = {
     3: lambda coords: (coords[0] + 1, coords[1]),  # bottom
 }
 
+NodeType = tuple[tuple[int, int], int]
+
 # Virtual Dijkstra node representing "left the grid through the target side". It has
 # the same shape as regular nodes so that heap entries with equal costs stay comparable.
-EXIT_NODE = ((-1, -1), -1)
+EXIT_NODE: NodeType = ((-1, -1), -1)
+
+
+class NoSolutionError(Exception):
+    """Raised when no solution exists for the given input."""
+
+
+def get_entrance_side_to_coords_mapping(
+    grid_shape: tuple[int, ...],
+) -> dict[int, tuple[int, int]]:
+    i_max = grid_shape[0] - 1
+    j_max = grid_shape[1] - 1
+    i_middle, j_middle = (grid_shape[0] // 2, grid_shape[1] // 2)
+
+    return {
+        0: (i_middle, 0),
+        1: (0, j_middle),
+        2: (i_middle, j_max),
+        3: (i_max, j_middle),
+    }
 
 
 def parse_input(text: str) -> dict[str, dict[str, np.ndarray]]:
@@ -185,16 +206,7 @@ def get_crossing_costs_mundane(
                     + shortest_paths[None, None, k, m, :, :],
                 )
 
-        i_max = grid.shape[0] - 1
-        j_max = grid.shape[1] - 1
-        i_middle, j_middle = (grid.shape[0] // 2, grid.shape[1] // 2)
-
-        entrance_side_to_coords = {
-            0: (i_middle, 0),
-            1: (0, j_middle),
-            2: (i_middle, j_max),
-            3: (i_max, j_middle),
-        }
+        entrance_side_to_coords = get_entrance_side_to_coords_mapping(grid.shape)
 
         crossing_costs[room_name] = defaultdict(dict)
         for in_side in range(4):
@@ -227,16 +239,7 @@ def get_crossing_costs_recursive(
         grid = grids["recursive"]
 
         n_rows, n_cols = grid.shape
-        i_max = grid.shape[0] - 1
-        j_max = grid.shape[1] - 1
-        i_middle, j_middle = (grid.shape[0] // 2, grid.shape[1] // 2)
-
-        entrance_side_to_coords = {
-            0: (i_middle, 0),
-            1: (0, j_middle),
-            2: (i_middle, j_max),
-            3: (i_max, j_middle),
-        }
+        entrance_side_to_coords = get_entrance_side_to_coords_mapping(grid.shape)
 
         next_level_room_crossing_costs[room_name] = defaultdict(dict)
         for in_side in range(4):
@@ -258,7 +261,7 @@ def get_crossing_costs_recursive(
                 in_coords = entrance_side_to_coords[in_side]
                 out_coords = entrance_side_to_coords[out_side]
 
-                unvisited_nodes = []
+                unvisited_nodes: list[tuple[int, NodeType]] = []
                 # Item structure of unvisited_nodes:
                 # Tuple(
                 #     distance, Tuple(
@@ -341,9 +344,17 @@ def get_crossing_cost_for_room_after_n_recursions(
     for _n in range(n_recursions + 1):
         crossing_costs = get_crossing_costs_recursive(rooms, crossing_costs)
 
+    crossing_cost = crossing_costs[room_name].get(in_side, {}).get(out_side)
+    if crossing_cost is None:
+        err_msg = (
+            f"Room {room_name} cannot be crossed from side {in_side} to side "
+            f"{out_side} after {n_recursions} recursions."
+        )
+        raise NoSolutionError(err_msg)
+
     # We subtract 1 from the crossing cost because we don't need to exit the last room
     # at the very end.
-    return crossing_costs[room_name][in_side][out_side] - 1
+    return crossing_cost - 1
 
 
 if __name__ == "__main__":
