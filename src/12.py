@@ -1,5 +1,62 @@
+"""
+Shortest path through recursively nested rooms.
+
+Each room has two square grids:
+
+* A "mundane" grid of open (``.``) and blocked (``#``) cells. This is what the room
+  looks like at the innermost recursion level.
+* A "recursive" grid in which every cell is itself a room, given by its name. This is
+  what the room looks like at every higher level.
+
+Every room has four entrances, one in the middle of each side. We number the sides as
+0 = left, 1 = top, 2 = right, 3 = bottom.
+[Note that it is crucial for this solution to work that entrances that actually allow
+for any room crossing are always at the middle of the sides and nowhere else. Otherwise,
+the search would have to track the exact coordinates of the entrances and check
+whether they match between neighboring rooms, which would make it much more complicated.
+Plus, if there was more than one entrance per side, the search would become even more
+complex, to the point that an explicit search over the wholly inflated mundane grid
+would be required, which is of course not feasible for large recursion depths. So,
+although not explicitly stated in the problem description, the solution assumes that
+the recursive rooms behave exactly like the mundane rooms with respect to the entrance
+positions.]
+
+Instead of building the full nested grid, which grows exponentially with depth, the
+solution only tracks crossing costs: for every room and every pair of sides
+(in_side, out_side), it computes the number of steps needed to leave the room through
+the door on ``out_side``, given that the room was just entered through ``in_side``.
+This number of steps also counts the final step out of the room, so the calculation for
+the next room can directly take over.
+
+1. Base level (``get_crossing_costs_mundane``):
+   Run Floyd-Warshall (vectorized with NumPy) on each mundane grid to get all-pairs
+   shortest paths. Read off the distances between the four entrance cells and add 1
+   for the exit step.
+
+2. Recursion step (``get_crossing_costs_recursive``):
+   Given the crossing costs of every room at level n, compute them at level n + 1. For
+   each room and each (in_side, out_side) pair, run Dijkstra on the room's recursive
+   grid. A search state is (c: cell coordinates, s: side the cell was entered through).
+   From state (c, s), the room at coordinates c can be left through any side e it
+   connects to, given it was entered through s, at a cost of ``costs[room][s][e]``.
+   This nested dictionary is the core of the recursion and is precomputed from the
+   previous recursion level (or from the base level at the beginning).
+   Leaving through the exit at a side e leads to the neighboring cell in direction e,
+   entered through the opposite side (e + 2) % 4. Whenever the search reaches the
+   grid's exit cell on side ``out_side`` through a side from which that cell's room can
+   be left through its ``out_side`` side, a virtual exit node is queued with the final
+   crossing cost of that room added on top. The search ends when this exit node is
+   popped. Stopping already at the exit cell would be wrong, because the cost of
+   crossing the last room depends on the side through which it was entered.
+   Crossing costs are symmetric, so each pair is computed only once.
+
+3. Iterate the recursion step for the required depth
+   (``get_crossing_cost_for_room_after_n_recursions``), then subtract 1, because the
+   final path ends just before the exit and doesn't step out of the outermost room.
+"""
+
 from collections import defaultdict
-from queue import PriorityQueue
+import heapq
 import re
 import time
 
@@ -73,6 +130,10 @@ EXIT_SIDE_TO_NEIGHBOR_DISPLACEMENTS = {
     3: lambda coords: (coords[0] + 1, coords[1]),  # bottom
 }
 
+# Virtual Dijkstra node representing "left the grid through the target side". It has
+# the same shape as regular nodes so that heap entries with equal costs stay comparable.
+EXIT_NODE = ((-1, -1), -1)
+
 
 def parse_input(text: str) -> dict[str, dict[str, np.ndarray]]:
     rooms = {}
@@ -85,8 +146,11 @@ def parse_input(text: str) -> dict[str, dict[str, np.ndarray]]:
             raise ValueError(err_msg)
         room_name = room_match.group(1)
         rooms[room_name] = {}
-        for key, block in (("recursive", recursive_block), ("mundane", mundane_block)):
-            grid_lines = block.strip().split("\n")
+        for key, grid_block in (
+            ("recursive", recursive_block),
+            ("mundane", mundane_block),
+        ):
+            grid_lines = grid_block.strip().split("\n")
             grid_array = np.array([list(line) for line in grid_lines])
             rooms[room_name][key] = grid_array
 
@@ -146,13 +210,10 @@ def get_crossing_costs_mundane(
                     continue
                 in_coords = entrance_side_to_coords[in_side]
                 out_coords = entrance_side_to_coords[out_side]
-                if grid[in_coords] != "#" and grid[out_coords] != "#":
-                    sp_length = shortest_paths[in_coords][out_coords]
-                    if np.isfinite(sp_length):
-                        # Add 1 to the cost to account for the last exit step.
-                        crossing_costs[room_name][in_side][out_side] = (
-                            int(shortest_paths[in_coords][out_coords]) + 1
-                        )
+                sp_length = shortest_paths[in_coords][out_coords]
+                if np.isfinite(sp_length):
+                    # Add 1 to the cost to account for the last exit step.
+                    crossing_costs[room_name][in_side][out_side] = int(sp_length) + 1
 
     return crossing_costs
 
@@ -163,9 +224,9 @@ def get_crossing_costs_recursive(
 ) -> dict[str, dict[int, dict[int, int]]]:
     next_level_room_crossing_costs = {}
     for room_name, grids in rooms.items():
-        room_crossing_costs[room_name]
         grid = grids["recursive"]
 
+        n_rows, n_cols = grid.shape
         i_max = grid.shape[0] - 1
         j_max = grid.shape[1] - 1
         i_middle, j_middle = (grid.shape[0] // 2, grid.shape[1] // 2)
@@ -197,9 +258,7 @@ def get_crossing_costs_recursive(
                 in_coords = entrance_side_to_coords[in_side]
                 out_coords = entrance_side_to_coords[out_side]
 
-                i_max, j_max = grid.shape
-
-                unvisited_nodes = PriorityQueue()
+                unvisited_nodes = []
                 # Item structure of unvisited_nodes:
                 # Tuple(
                 #     distance, Tuple(
@@ -207,39 +266,42 @@ def get_crossing_costs_recursive(
                 #         <from which direction was the node entered>
                 #     )
                 # )
-                unvisited_nodes.put((0, (in_coords, in_side)))
-                visited_nodes = {}
+                heapq.heappush(unvisited_nodes, (0, (in_coords, in_side)))
+                visited_nodes = set()
 
                 # Basic Dijkstra algorithm.
-                while unvisited_nodes.queue:
-                    current_cost, (current_coords, current_entrance_side) = (
-                        unvisited_nodes.get()
-                    )
-                    if (
-                        visited_nodes.get((current_coords, current_entrance_side))
-                        is not None
-                    ):
-                        # Node has already been visited
+                while unvisited_nodes:
+                    current_cost, current_node = heapq.heappop(unvisited_nodes)
+                    if current_node == EXIT_NODE:
+                        next_level_room_crossing_costs[room_name][in_side][out_side] = (
+                            current_cost
+                        )
+                        break
+                    if current_node in visited_nodes:
                         continue
+                    visited_nodes.add(current_node)
+                    current_coords, current_entrance_side = current_node
+                    current_room_crossing_costs = room_crossing_costs[
+                        grid[current_coords]
+                    ].get(current_entrance_side, {})
                     if current_coords == out_coords:
-                        # We've reached the target node. Last check is if we can exit
-                        # the room through the correct side.
-                        last_room_crossing_cost = (
-                            room_crossing_costs[grid[current_coords]]
-                            .get(current_entrance_side, {})
-                            .get(out_side)
+                        # We've reached the target cell. If its room can be left
+                        # through the correct side, queue the virtual exit node with
+                        # the total cost. We must not stop here yet: the cost of
+                        # crossing the last room depends on the side it was entered
+                        # through, so a target state popped later may still be cheaper.
+                        last_room_crossing_cost = current_room_crossing_costs.get(
+                            out_side
                         )
                         if last_room_crossing_cost is not None:
-                            next_level_room_crossing_costs[room_name][in_side][
-                                out_side
-                            ] = current_cost + last_room_crossing_cost
-                            break
+                            heapq.heappush(
+                                unvisited_nodes,
+                                (current_cost + last_room_crossing_cost, EXIT_NODE),
+                            )
                     for (
                         exit_side,
                         current_room_crossing_cost,
-                    ) in room_crossing_costs[grid[current_coords]][
-                        current_entrance_side
-                    ].items():
+                    ) in current_room_crossing_costs.items():
                         # The entrance side of the next room is always the opposite side
                         # of the exit side of the current room. Since the sides are
                         # numbered as 0 = left, 1 = top, 2 = right, 3 = bottom, we can
@@ -249,26 +311,19 @@ def get_crossing_costs_recursive(
                         neighbor_coords = EXIT_SIDE_TO_NEIGHBOR_DISPLACEMENTS[
                             exit_side
                         ](current_coords)
+                        neighbor_node = (neighbor_coords, neighbor_entrance_side)
                         if (
-                            visited_nodes.get((neighbor_coords, neighbor_entrance_side))
-                            is None
+                            neighbor_node not in visited_nodes
+                            and 0 <= neighbor_coords[0] < n_rows
+                            and 0 <= neighbor_coords[1] < n_cols
                         ):
-                            # Node hasn't already been visited
-                            if (
-                                0 <= neighbor_coords[0] < i_max
-                                and 0 <= neighbor_coords[1] < j_max
-                            ):
-                                new_cost = current_cost + current_room_crossing_cost
-                                unvisited_nodes.put(
-                                    (
-                                        new_cost,
-                                        (neighbor_coords, neighbor_entrance_side),
-                                    )
-                                )
-
-                    visited_nodes[(current_coords, current_entrance_side)] = (
-                        current_cost
-                    )
+                            heapq.heappush(
+                                unvisited_nodes,
+                                (
+                                    current_cost + current_room_crossing_cost,
+                                    neighbor_node,
+                                ),
+                            )
 
     return next_level_room_crossing_costs
 
